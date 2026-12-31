@@ -23,6 +23,9 @@ namespace driver {
 namespace tools {
 namespace arm {
 
+// Both Arm and Thumb use this GNU installation name, not the LLVM triple.
+inline constexpr llvm::StringLiteral BestaGCCTriple = "arm-none-bestaeabi";
+
 std::string getARMTargetCPU(StringRef CPU, llvm::StringRef Arch,
                             const llvm::Triple &Triple);
 std::string getARMArch(llvm::StringRef Arch, const llvm::Triple &Triple);
@@ -78,6 +81,7 @@ bool isARMMProfile(const llvm::Triple &Triple);
 bool isARMAProfile(const llvm::Triple &Triple);
 bool isARMBigEndian(const llvm::Triple &Triple, const llvm::opt::ArgList &Args);
 bool isARMEABIBareMetal(const llvm::Triple &Triple);
+const llvm::opt::Arg *getUnsupportedBestaArg(const llvm::opt::ArgList &Args);
 
 } // end namespace arm
 } // end namespace tools

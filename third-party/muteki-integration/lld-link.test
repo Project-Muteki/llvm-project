@@ -1,0 +1,18 @@
+# REQUIRES: muteki-sdk
+
+# Both spellings should select the in-tree LLD and the same SDK libraries.
+# RUN: %clang -O2 -c %S/Inputs/applet.c -o %t.o
+# RUN: %clang %t.o -o %t.lld
+# RUN: clang --target=arm-none-bestaeabi %t.o -o %t.alias
+# RUN: diff %t.lld %t.alias
+# RUN: %clang -Wl,--gc-sections %t.o -o %t.gc
+# RUN: llvm-readelf -s %t.gc | FileCheck %s
+# CHECK-DAG: FUNC GLOBAL DEFAULT {{[0-9]+}} _start
+# CHECK-DAG: FUNC GLOBAL DEFAULT {{[0-9]+}} __aeabi_read_tp
+# CHECK-DAG: TLS GLOBAL DEFAULT {{[0-9]+}} probe_tdata
+# CHECK-DAG: TLS GLOBAL DEFAULT {{[0-9]+}} probe_tbss
+
+# RUN: %clang -r %t.o -o %t.partial
+# RUN: llvm-readelf -h -s %t.partial | FileCheck %s --check-prefix=PARTIAL --implicit-check-not=' _start'
+# PARTIAL: Type: REL (Relocatable file)
+# PARTIAL: UND __aeabi_read_tp

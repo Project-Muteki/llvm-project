@@ -1,0 +1,12 @@
+# REQUIRES: muteki-sdk, muteki-cxx, elf2bestape, pefile, pyelftools, unicorn
+
+# Throw across a non-inlined frame, run its destructor, and catch the value.
+# RUN: %gxx -O2 %S/Inputs/unwind.cpp -o %t.gcc.elf
+# RUN: elf2bestape --deterministic %t.gcc.elf -o %t.gcc.exe
+# RUN: %run_applet %t.gcc.elf %t.gcc.exe
+# RUN: %clang --driver-mode=g++ -O2 -fuse-ld=ld %S/Inputs/unwind.cpp -o %t.gnu.elf
+# RUN: elf2bestape --deterministic %t.gnu.elf -o %t.gnu.exe
+# RUN: %run_applet %t.gnu.elf %t.gnu.exe
+# RUN: %clang --driver-mode=g++ -O2 %S/Inputs/unwind.cpp -o %t.lld.elf
+# RUN: elf2bestape --deterministic %t.lld.elf -o %t.lld.exe
+# RUN: %run_applet %t.lld.elf %t.lld.exe

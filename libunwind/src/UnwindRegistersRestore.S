@@ -798,6 +798,7 @@ DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm20restoreCoreAndJumpToEv)
   JMP(lr)
 #endif
 
+#if !defined(_LIBUNWIND_ARM_NO_VFP)
 @
 @ static void libunwind::Registers_arm::restoreVFPWithFLDMD(unw_fpreg_t* values)
 @
@@ -846,6 +847,7 @@ DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm19restoreVFPWithFLDMXEPv)
 DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm12restoreVFPv3EPv)
   vldmia r0, {d16-d31}
   JMP(lr)
+#endif // !_LIBUNWIND_ARM_NO_VFP
 
 #if defined(__ARM_WMMX)
 

@@ -188,6 +188,7 @@ TRIPLE_ENV(MTIA, "mtia", "")
 
 TRIPLE_VENDOR(AMD, "amd")
 TRIPLE_VENDOR(Apple, "apple")
+TRIPLE_VENDOR(Besta, "besta")
 TRIPLE_VENDOR(CSR, "csr")
 TRIPLE_VENDOR(Freescale, "fsl")
 TRIPLE_VENDOR(IBM, "ibm")

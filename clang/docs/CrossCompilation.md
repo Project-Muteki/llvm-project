@@ -149,6 +149,45 @@ There are two main ways to have a cross-compiler:
    So, here, you'll be a lot safer if you specify the include/library
    directories manually (via `-I` and `-L`).
 
+### Besta applets with the Muteki SDK
+
+Use `--target=arm-besta-none-eabi` or the equivalent GNU spelling
+`--target=arm-none-bestaeabi`. Both select little-endian Arm EABI with the
+SDK's soft-float calling convention, short enums and unsigned 16-bit
+`wchar_t`. An ordinary `arm-none-eabi` installation does not supply the
+Muteki startup objects and runtime libraries.
+
+For the standalone LLVM SDK, point `--sysroot` at the directory containing
+`include/`, `lib/besta-llvm` and the target libraries. Clang also checks
+`../lib/clang-runtimes/arm-besta-none-eabi/` relative to its executable.
+Both Arm and Thumb callers use the same compiler-rt and LLVM libunwind
+archives. `clang++` selects the matching libc++ headers, libc++ and
+libc++abi. This SDK is single-threaded. Install `elf2bestape` separately.
+
+```sh
+clang++ --target=arm-besta-none-eabi --sysroot=/path/to/sysroot -O2 applet.cpp -o applet.elf
+elf2bestape --deterministic applet.elf -o applet.exe
+```
+
+Alternatively, point `--gcc-toolchain` at the GNU Muteki SDK prefix containing
+`bin/` and `lib/gcc/arm-none-bestaeabi/`. If no LLVM sysroot is selected,
+Clang can also find `arm-none-bestaeabi-gcc` on `PATH`. This route uses
+GCC's startup objects, `libgcc.a` and, for C++, libstdc++ and its headers.
+Select one SDK, rather than overriding individual runtime libraries.
+
+```sh
+SDK=/path/to/muteki
+clang --target=arm-besta-none-eabi --gcc-toolchain="$SDK" -O2 applet.c -o applet.elf
+elf2bestape --deterministic applet.elf -o applet.exe
+```
+
+The default linker is `ld.lld` with the `armelf_besta` emulation. Use an
+LLD build that supports this emulation, or add `-fuse-ld=ld` to select the
+SDK's `arm-none-bestaeabi-ld`. The intermediate ELF must remain static and
+unstripped: the converter needs its symbols and relocations to generate PE
+base relocations. A full `-T layout.ld` script replaces LLD's default layout;
+the replacement must still satisfy the converter's segment requirements.
+
 ## Target-Specific Libraries
 
 All libraries that you compile as part of your build will be

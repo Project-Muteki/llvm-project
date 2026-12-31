@@ -116,6 +116,15 @@ CMake docs or execute `cmake --help-variable VARIABLE_NAME`.
   Enable cross-platform unwinding support.
 :::
 
+:::{option} LIBUNWIND_ENABLE_ARM_VFP:BOOL
+
+  **Default**: ``ON``
+
+  Enable demand saving and restoring of 32-bit Arm VFP registers. Disable
+  this for targets without VFP hardware. The soft-float calling convention
+  alone does not guarantee that all code being unwound is free of VFP use.
+:::
+
 :::{option} LIBUNWIND_ENABLE_ARM_WMMX:BOOL
 
   **Default**: ``OFF``

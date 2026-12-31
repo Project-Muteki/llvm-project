@@ -1,0 +1,15 @@
+# REQUIRES: muteki-sdk
+
+# Compare drivers, not compilers: use the same input object for each link.
+# RUN: %clang -O2 -c %S/Inputs/applet.c -o %t.o
+# RUN: %gcc -Wl,--pic-veneer,--trace-symbol=__aeabi_read_tp %t.o -o %t.gcc 2>&1 | FileCheck %s
+# CHECK: libmuteki-osdep.a({{.*}}): definition of __aeabi_read_tp
+# RUN: %clang -fuse-ld=ld %t.o -o %t.gnu
+# RUN: clang --target=arm-none-bestaeabi -fuse-ld=ld %t.o -o %t.alias
+# RUN: diff %t.gcc %t.gnu
+# RUN: diff %t.gnu %t.alias
+
+# RUN: %clang -fuse-ld=ld -r %t.o -o %t.partial
+# RUN: llvm-readelf -h -s %t.partial | FileCheck %s --check-prefix=PARTIAL --implicit-check-not=' _start'
+# PARTIAL: Type: REL (Relocatable file)
+# PARTIAL: UND __aeabi_read_tp

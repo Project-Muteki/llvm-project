@@ -1,0 +1,15 @@
+# REQUIRES: muteki-sdk, elf2bestape, pefile, pyelftools, unicorn
+
+# Execute the converted images twice, with the original base unmapped on rebase.
+# RUN: %gcc -O2 %S/Inputs/applet.c -o %t.gcc.elf
+# RUN: elf2bestape --deterministic %t.gcc.elf -o %t.gcc.exe
+# RUN: %run_applet %t.gcc.elf %t.gcc.exe
+# RUN: %clang -fuse-ld=ld -O2 %S/Inputs/applet.c -o %t.gnu.elf
+# RUN: elf2bestape --deterministic %t.gnu.elf -o %t.gnu.exe
+# RUN: %run_applet %t.gnu.elf %t.gnu.exe
+# RUN: %clang -O2 %S/Inputs/applet.c -o %t.lld.elf
+# RUN: elf2bestape --deterministic %t.lld.elf -o %t.lld.exe
+# RUN: %run_applet %t.lld.elf %t.lld.exe
+# RUN: %clang -O2 -Wl,--gc-sections %S/Inputs/applet.c -o %t.gc.elf
+# RUN: elf2bestape --deterministic %t.gc.elf -o %t.gc.exe
+# RUN: %run_applet %t.gc.elf %t.gc.exe

@@ -32,7 +32,9 @@ void ARMTargetInfo::setABIAAPCS() {
 
   bool IsNetBSD = T.isOSNetBSD();
   bool IsOpenBSD = T.isOSOpenBSD();
-  if (!T.isOSWindows() && !IsNetBSD && !IsOpenBSD)
+  if (T.isBestaEABI())
+    WCharType = UnsignedShort;
+  else if (!T.isOSWindows() && !IsNetBSD && !IsOpenBSD)
     WCharType = UnsignedInt;
 
   UseBitFieldTypeAlignment = true;
@@ -694,11 +696,17 @@ void ARMTargetInfo::getTargetDefines(const LangOptions &Opts,
   // Target identification.
   Builder.defineMacro("__arm");
   Builder.defineMacro("__arm__");
-  // For bare-metal none-eabi.
-  if (getTriple().getOS() == llvm::Triple::UnknownOS &&
-      (getTriple().getEnvironment() == llvm::Triple::EABI ||
-       getTriple().getEnvironment() == llvm::Triple::EABIHF) &&
-      Opts.CPlusPlus) {
+  if (getTriple().isBestaEABI()) {
+    // Match the Muteki SDK's newlib and libstdc++ configuration in both C
+    // and C++. Unlike generic bare-metal Arm it doesn't enable _GNU_SOURCE.
+    Builder.defineMacro("__bestartos__");
+    Builder.defineMacro("__bestaeabi__");
+    Builder.defineMacro("__USES_INITFINI__");
+    Builder.defineMacro("__GXX_TYPEINFO_EQUALITY_INLINE", "0");
+  } else if (getTriple().isOSUnknown() &&
+             (getTriple().getEnvironment() == llvm::Triple::EABI ||
+              getTriple().getEnvironment() == llvm::Triple::EABIHF) &&
+             Opts.CPlusPlus) {
     Builder.defineMacro("_GNU_SOURCE");
   }
 

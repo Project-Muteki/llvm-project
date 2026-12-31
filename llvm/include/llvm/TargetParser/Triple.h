@@ -303,7 +303,8 @@ public:
     Intel,
     Meta,
     Nintendo,
-    LastVendorType = Nintendo
+    Besta,
+    LastVendorType = Besta
   };
   enum OSType {
     UnknownOS,
@@ -1055,6 +1056,14 @@ public:
     return (getEnvironment() == Triple::EABI ||
             getEnvironment() == Triple::EABIHF) &&
            !isOSDarwin() && !isOSWindows();
+  }
+
+  /// The Besta SDK uses the standard little-endian Arm EABI.
+  bool isBestaEABI() const {
+    return getVendor() == Triple::Besta &&
+           (getArch() == Triple::arm || getArch() == Triple::thumb) &&
+           (getOSName() == "none" || getOSName() == "unknown") &&
+           getEnvironment() == Triple::EABI && isOSBinFormatELF();
   }
 
   bool isTargetGNUAEABI() const {

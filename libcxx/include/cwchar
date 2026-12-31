@@ -116,6 +116,10 @@ size_t wcsrtombs(char* restrict dst, const wchar_t** restrict src, size_t len,
 #  include <cwctype>
 
 #  include <wchar.h>
+#  if defined(__bestaeabi__)
+// Muteki newlib's wchar.h only declares FILE in POSIX modes.
+#    include <stdio.h>
+#  endif
 
 #  ifndef _LIBCPP_WCHAR_H
 #   error <cwchar> tried including <wchar.h> but didn't find libc++'s <wchar.h> header. \

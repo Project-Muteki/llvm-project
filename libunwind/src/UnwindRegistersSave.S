@@ -1081,6 +1081,7 @@ DEFINE_LIBUNWIND_FUNCTION(__unw_getcontext)
 #endif
   JMP(lr)
 
+#if !defined(_LIBUNWIND_ARM_NO_VFP)
 @
 @ static void libunwind::Registers_arm::saveVFPWithFSTMD(unw_fpreg_t* values)
 @
@@ -1129,6 +1130,7 @@ DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm9saveVFPv3EPv)
   @ So, generate the instructions using the corresponding coprocessor mnemonic.
   vstmia r0, {d16-d31}
   JMP(lr)
+#endif // !_LIBUNWIND_ARM_NO_VFP
 
 #if defined(_LIBUNWIND_ARM_WMMX)
 

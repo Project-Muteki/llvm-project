@@ -4522,6 +4522,34 @@ void elf::createSyntheticSections(Ctx &ctx) {
     ctx.inputSections.push_back(sec);
   }
 
+  if (ctx.arg.bestaLayout) {
+    auto addData = [&](StringRef name, uint64_t flags, ArrayRef<uint8_t> data) {
+      auto *sec = make<InputSection>(ctx.internalFile, name, SHT_PROGBITS,
+                                     SHF_ALLOC | SHF_WRITE | flags, 1, 0, data);
+      sec->partition = 1;
+      ctx.inputSections.push_back(sec);
+    };
+    // Even a zero-length TLS template needs an address when the SDK asks
+    // for its bounds. A zero-sized input also covers .tbss-only programs.
+    if (ctx.symtab->find("__tdata_start") || ctx.symtab->find("__tdata_end") ||
+        ctx.symtab->find("__tbss_start") || ctx.symtab->find("__tbss_end"))
+      addData(".tdata", SHF_TLS, {});
+
+    // elf2bestape requires a writable load even after --gc-sections removes
+    // the last initialized datum in a freestanding program.
+    if (llvm::none_of(ctx.inputSections, [](InputSection *s) {
+          return s->isLive() && (s->flags & SHF_ALLOC) &&
+                 (s->flags & SHF_WRITE) && s->type != SHT_NOBITS &&
+                 s->getSize();
+        })) {
+      static constexpr uint8_t zeros[4] = {};
+      addData(".data", 0, zeros);
+    } else if (ctx.symtab->find("__data_start")) {
+      // There may only be a TLS template or an init array, but no .data.
+      addData(".data", 0, {});
+    }
+  }
+
   auto add = [&](SyntheticSection &sec) { ctx.inputSections.push_back(&sec); };
 
   if (ctx.arg.zSectionHeader)

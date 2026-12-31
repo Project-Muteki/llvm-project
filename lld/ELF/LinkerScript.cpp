@@ -79,6 +79,20 @@ StringRef LinkerScript::getOutputSectionName(const InputSection *s) const {
   if (hasSectionsCommand)
     return s->name();
 
+  if (ctx.arg.bestaLayout) {
+    if (s->name().starts_with(".preinit_array."))
+      return ".preinit_array";
+    // The SDK's init and fini walkers also consume legacy GCC constructors.
+    if (s->name() == ".ctors" || s->name().starts_with(".ctors."))
+      return ".init_array";
+    if (s->name() == ".dtors" || s->name().starts_with(".dtors."))
+      return ".fini_array";
+    if (s->name().starts_with(".gnu.linkonce.td."))
+      return ".tdata";
+    if (s->name().starts_with(".gnu.linkonce.tb.") || s->name() == ".tcommon")
+      return ".tbss";
+  }
+
   // When no SECTIONS is specified, emulate GNU ld's internal linker scripts
   // by grouping sections with certain prefixes.
 
@@ -1390,6 +1404,13 @@ bool LinkerScript::assignOffsets(OutputSection *sec) {
     }
   }
 
+  // Match the Muteki SDK's word-aligned end of BSS.
+  if (ctx.arg.bestaLayout && sec->name == ".bss") {
+    uint64_t end = alignToPowerOf2(dot, 4);
+    expandOutputSection(end - dot);
+    dot = end;
+  }
+
   // If .relro_padding is present, round up the end to a common-page-size
   // boundary to protect the last page.
   if (ctx.in.relroPadding && sec == ctx.in.relroPadding->getParent())
@@ -1409,6 +1430,10 @@ bool LinkerScript::assignOffsets(OutputSection *sec) {
     // NOBITS TLS sections are similar. Additionally save the end address.
     state->tbssAddr = dot;
     dot = savedDot;
+    // The SDK measures .tbss from the end of the TLS template, excluding
+    // any alignment gap before the NOBITS section. Recompute on each pass.
+    if (Defined *end = ctx.sym.bestaTbssEnd; end && sec->name == ".tbss")
+      end->value = end->getOutputSection()->size + sec->size;
   }
   return addressChanged;
 }

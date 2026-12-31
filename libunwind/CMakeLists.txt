@@ -46,6 +46,7 @@ option(LIBUNWIND_ENABLE_WERROR "Fail and stop if a warning is triggered." OFF)
 option(LIBUNWIND_ENABLE_SHARED "Build libunwind as a shared library." ON)
 option(LIBUNWIND_ENABLE_STATIC "Build libunwind as a static library." ON)
 option(LIBUNWIND_ENABLE_CROSS_UNWINDING "Enable cross-platform unwinding support." OFF)
+option(LIBUNWIND_ENABLE_ARM_VFP "Enable unwinding support for ARM VFP registers." ON)
 option(LIBUNWIND_ENABLE_ARM_WMMX "Enable unwinding support for ARM WMMX registers." OFF)
 option(LIBUNWIND_ENABLE_THREADS "Build libunwind with threading support." ON)
 option(LIBUNWIND_WEAK_PTHREAD_LIB "Use weak references to refer to pthread functions." OFF)
@@ -311,6 +312,12 @@ endif()
 # Threading-support
 if (NOT LIBUNWIND_ENABLE_THREADS)
   add_compile_flags(-D_LIBUNWIND_HAS_NO_THREADS)
+endif()
+
+# A soft-float ABI alone does not rule out unwinding through VFP code. Only
+# omit the demand-save routines when the target has no VFP at all.
+if (NOT LIBUNWIND_ENABLE_ARM_VFP)
+  add_compile_definitions(_LIBUNWIND_ARM_NO_VFP)
 endif()
 
 # ARM WMMX register support

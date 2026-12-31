@@ -108,7 +108,14 @@ ARM::ARM(Ctx &ctx) : TargetInfo(ctx) {
   ipltEntrySize = 16;
   trapInstr = {0xd4, 0xd4, 0xd4, 0xd4};
   needsThunks = true;
-  defaultMaxPageSize = 65536;
+  if (ctx.arg.bestaLayout) {
+    // elf2bestape reserves the first page for PE headers. The first load
+    // starts on the following page, without mapping the ELF headers.
+    defaultImageBase = 0x400000;
+    defaultMaxPageSize = 4096;
+  } else {
+    defaultMaxPageSize = 65536;
+  }
 }
 
 uint32_t ARM::calcEFlags() const {

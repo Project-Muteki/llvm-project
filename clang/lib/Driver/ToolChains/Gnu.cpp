@@ -28,6 +28,7 @@
 #include "llvm/Option/ArgList.h"
 #include "llvm/Support/CodeGen.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Program.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/TargetParser/RISCVISAInfo.h"
 #include <system_error>
@@ -2138,9 +2139,16 @@ void Generic_GCC::GCCInstallationDetector::init(
     }
   }
 
-  CollectLibDirsAndTriples(TargetTriple, BiarchVariantTriple, CandidateLibDirs,
-                           CandidateTripleAliases, CandidateBiarchLibDirs,
-                           CandidateBiarchTripleAliases);
+  if (TargetTriple.isBestaEABI()) {
+    // The Muteki SDK has no Linux, generic EABI or biarch alternatives.
+    CandidateLibDirs.push_back("/lib");
+    CandidateTripleAliases.assign(1, tools::arm::BestaGCCTriple);
+  } else {
+    CollectLibDirsAndTriples(TargetTriple, BiarchVariantTriple,
+                             CandidateLibDirs, CandidateTripleAliases,
+                             CandidateBiarchLibDirs,
+                             CandidateBiarchTripleAliases);
+  }
 
   // If --gcc-install-dir= is specified, skip filesystem detection.
   if (const Arg *A = Args.getLastArg(options::OPT_gcc_install_dir_EQ);
@@ -2168,18 +2176,38 @@ void Generic_GCC::GCCInstallationDetector::init(
   // auto-detect a triple.
   if (const Arg *A = Args.getLastArg(options::OPT_gcc_triple_EQ)) {
     StringRef GCCTriple = A->getValue();
+    if (TargetTriple.isBestaEABI() && GCCTriple != tools::arm::BestaGCCTriple) {
+      D.Diag(diag::err_drv_unsupported_opt_for_target)
+          << A->getAsString(Args) << TargetTriple.str();
+      return;
+    }
     CandidateTripleAliases.clear();
     CandidateTripleAliases.push_back(GCCTriple);
   }
 
   // Compute the set of prefixes for our search.
   SmallVector<std::string, 8> Prefixes;
-  StringRef GCCToolchainDir = getGCCToolchainDir(Args, D.SysRoot);
+  // A host GCC_INSTALL_PREFIX must not hide the cross SDK.
+  StringRef GCCToolchainDir =
+      TargetTriple.isBestaEABI()
+          ? Args.getLastArgValue(options::OPT_gcc_toolchain)
+          : getGCCToolchainDir(Args, D.SysRoot);
   if (GCCToolchainDir != "") {
     if (GCCToolchainDir.back() == '/')
       GCCToolchainDir = GCCToolchainDir.drop_back(); // remove the /
 
     Prefixes.push_back(std::string(GCCToolchainDir));
+  } else if (TargetTriple.isBestaEABI()) {
+    // The SDK sysroot is <prefix>/arm-none-bestaeabi. Its GCC installation
+    // is a sibling, not inside it. Also support a separate SDK on PATH.
+    if (!D.SysRoot.empty())
+      Prefixes.push_back(D.SysRoot + "/..");
+    for (const std::string &Dir : D.PrefixDirs)
+      Prefixes.push_back(Dir + "/..");
+    Prefixes.push_back(D.Dir + "/..");
+    std::string GCCName = (tools::arm::BestaGCCTriple + "-gcc").str();
+    if (auto GCC = llvm::sys::findProgramByName(GCCName))
+      Prefixes.push_back((llvm::sys::path::parent_path(*GCC) + "/..").str());
   } else {
     // If we have a SysRoot, try that first.
     if (!D.SysRoot.empty()) {
@@ -2826,6 +2854,16 @@ bool Generic_GCC::GCCInstallationDetector::ScanGCCForMultilibs(
   if (isArmOrThumbArch(TargetArch) && TargetTriple.isAndroid()) {
     // It should also work without multilibs in a simplified toolchain.
     findAndroidArmMultilibs(D, TargetTriple, Path, Args, Detected);
+  } else if (TargetTriple.isBestaEABI()) {
+    // Muteki ships a single multilib (both Arm and Thumb use the root).
+    // Check the directory name even for an explicit --gcc-install-dir.
+    StringRef Dir = Path;
+    Dir.consume_back("/");
+    if (llvm::sys::path::filename(llvm::sys::path::parent_path(Dir)) !=
+            tools::arm::BestaGCCTriple ||
+        !D.getVFS().exists(Dir + "/libgcc.a"))
+      return false;
+    Detected.Multilibs.push_back(Multilib());
   } else if (TargetTriple.isCSKY()) {
     findCSKYMultilibs(D, TargetTriple, Path, Args, Detected);
   } else if (TargetTriple.isMIPS()) {

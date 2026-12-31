@@ -1,0 +1,10 @@
+# REQUIRES: muteki-sdk, elf2bestape, pefile, pyelftools, unicorn
+
+# The Arm CRT calls Thumb main, which calls the Arm TLS provider. An absolute
+# veneer without a relocation can pass conversion but fail the rebased run.
+# RUN: %clang -mthumb -O2 -fuse-ld=ld %S/Inputs/applet.c -o %t.gnu.elf
+# RUN: elf2bestape --deterministic %t.gnu.elf -o %t.gnu.exe
+# RUN: %run_applet %t.gnu.elf %t.gnu.exe
+# RUN: %clang -mthumb -O2 %S/Inputs/applet.c -o %t.lld.elf
+# RUN: elf2bestape --deterministic %t.lld.elf -o %t.lld.exe
+# RUN: %run_applet %t.lld.elf %t.lld.exe

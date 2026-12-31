@@ -11,6 +11,7 @@
 #include "ToolChains/AIX.h"
 #include "ToolChains/AMDGPU.h"
 #include "ToolChains/AVR.h"
+#include "ToolChains/Arch/ARM.h"
 #include "ToolChains/Arch/RISCV.h"
 #include "ToolChains/BareMetal.h"
 #include "ToolChains/Clang.h"
@@ -1862,6 +1863,20 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
         TripleVersionName != TripleObjectFormat) {
       Diags.Report(diag::err_drv_triple_version_invalid)
           << TripleVersionName << TC.getTripleString();
+      ContainsError = true;
+    }
+  }
+
+  // Check the Besta SDK ABI before the effective Arm triple is rewritten.
+  // Otherwise a hard-float job can use the soft-float toolchain selected above.
+  if (Triple.getVendor() == llvm::Triple::Besta && Triple.isOSUnknown() &&
+      (Triple.isARM() || Triple.isThumb())) {
+    if (!Triple.isBestaEABI()) {
+      Diag(diag::err_target_unknown_triple) << Triple.str();
+      ContainsError = true;
+    } else if (const Arg *A = tools::arm::getUnsupportedBestaArg(*UArgs)) {
+      Diag(diag::err_drv_unsupported_opt_for_target)
+          << A->getAsString(*UArgs) << Triple.str();
       ContainsError = true;
     }
   }
@@ -6099,14 +6114,25 @@ static bool ScanDirForExecutable(SmallString<128> &Dir, StringRef Name) {
 
 std::string Driver::GetProgramPath(StringRef Name, const ToolChain &TC) const {
   SmallVector<std::string, 2> TargetSpecificExecutables;
-  generatePrefixedToolNames(Name, TC, TargetSpecificExecutables);
+  // When requesting GNU tools for Besta, use the same SDK names for both
+  // canonical and versioned LLVM targets, with no host PATH fallback.
+  bool BestaTool = TC.getTriple().isBestaEABI() &&
+                   (Name == "ld" || Name == "ld.bfd" || Name == "as" ||
+                    Name == "gcc" || Name == "g++");
+  if (BestaTool)
+    TargetSpecificExecutables.push_back(
+        (tools::arm::BestaGCCTriple + "-" + Name).str());
+  else
+    generatePrefixedToolNames(Name, TC, TargetSpecificExecutables);
 
   // Respect a limited subset of the '-Bprefix' functionality in GCC by
   // attempting to use this prefix when looking for program paths.
   for (const auto &PrefixDir : PrefixDirs) {
     if (llvm::sys::fs::is_directory(PrefixDir)) {
       SmallString<128> P(PrefixDir);
-      if (ScanDirForExecutable(P, Name))
+      // PrefixDirs also contains COMPILER_PATH, which can include host tools.
+      StringRef Tool = BestaTool ? TargetSpecificExecutables.front() : Name;
+      if (ScanDirForExecutable(P, Tool))
         return std::string(P);
     } else {
       SmallString<128> P((PrefixDir + Name).str());
@@ -6136,7 +6162,7 @@ std::string Driver::GetProgramPath(StringRef Name, const ToolChain &TC) const {
       return *P;
   }
 
-  return std::string(Name);
+  return BestaTool ? TargetSpecificExecutables.front() : std::string(Name);
 }
 
 std::string Driver::GetStdModuleManifestPath(const Compilation &C,

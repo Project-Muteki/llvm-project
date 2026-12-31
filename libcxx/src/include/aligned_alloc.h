@@ -11,6 +11,10 @@
 
 #include <__config>
 #include <cstdlib>
+#if defined(__bestaeabi__)
+#  include <cstdint>
+#  include <memory>
+#endif
 
 #if !defined(_LIBCPP_HAS_NO_PRAGMA_SYSTEM_HEADER)
 #  pragma GCC system_header
@@ -29,6 +33,22 @@ _LIBCPP_BEGIN_NAMESPACE_STD
 inline void* __libcpp_aligned_alloc(std::size_t __alignment, std::size_t __size) {
 #  ifdef _WIN32
   return ::_aligned_malloc(__size, __alignment);
+#  elif defined(__bestaeabi__)
+  // Muteki newlib declares aligned_alloc but has no _memalign_r. Keep
+  // the original allocation for free, including for exception objects.
+  if (__alignment < alignof(void*))
+    __alignment = alignof(void*);
+  const size_t __extra = sizeof(void*) + __alignment - 1;
+  if (__size > PTRDIFF_MAX || __extra > PTRDIFF_MAX - __size)
+    return nullptr;
+  void* __raw = ::malloc(__size + __extra);
+  if (!__raw)
+    return nullptr;
+  void* __ptr    = static_cast<char*>(__raw) + sizeof(void*);
+  size_t __space = __size + __alignment - 1;
+  std::align(__alignment, __size, __ptr, __space);
+  static_cast<void**>(__ptr)[-1] = __raw;
+  return __ptr;
 
 // Android only provides aligned_alloc when targeting API 28 or higher.
 #  elif !defined(__ANDROID__) || __ANDROID_API__ >= 28
@@ -53,6 +73,9 @@ inline void* __libcpp_aligned_alloc(std::size_t __alignment, std::size_t __size)
 inline void __libcpp_aligned_free(void* __ptr) {
 #  ifdef _WIN32
   ::_aligned_free(__ptr);
+#  elif defined(__bestaeabi__)
+  if (__ptr)
+    ::free(static_cast<void**>(__ptr)[-1]);
 #  else
   ::free(__ptr);
 #  endif

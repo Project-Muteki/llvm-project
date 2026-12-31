@@ -51,8 +51,11 @@ bool arm::isARMAProfile(const llvm::Triple &Triple) {
   return llvm::ARM::parseArchProfile(Arch) == llvm::ARM::ProfileKind::A;
 }
 
-/// Is the triple {arm,armeb,thumb,thumbeb}-none-none-{eabi,eabihf} ?
+/// Is this a supported bare-metal Arm EABI target?
 bool arm::isARMEABIBareMetal(const llvm::Triple &Triple) {
+  if (Triple.isBestaEABI())
+    return true;
+
   auto arch = Triple.getArch();
   if (arch != llvm::Triple::arm && arch != llvm::Triple::thumb &&
       arch != llvm::Triple::armeb && arch != llvm::Triple::thumbeb)
@@ -177,18 +180,41 @@ static void checkARMCPUName(const Driver &D, const Arg *A, const ArgList &Args,
         << A->getSpelling() << A->getValue();
 }
 
+static const Arg *getHardFloatArg(const ArgList &Args) {
+  const Arg *A = Args.getLastArgNoClaim(options::OPT_msoft_float,
+                                        options::OPT_mhard_float,
+                                        options::OPT_mfloat_abi_EQ);
+  if (A && (A->getOption().matches(options::OPT_mhard_float) ||
+            (A->getOption().matches(options::OPT_mfloat_abi_EQ) &&
+             A->getValue() == StringRef("hard"))))
+    return A;
+  return nullptr;
+}
+
+// The SDK has a single little-endian, base AAPCS multilib. SoftFP uses the
+// same calling convention; hard float does not.
+const Arg *arm::getUnsupportedBestaArg(const ArgList &Args) {
+  if (const Arg *A = Args.getLastArgNoClaim(options::OPT_mlittle_endian,
+                                            options::OPT_mbig_endian);
+      A && A->getOption().matches(options::OPT_mbig_endian))
+    return A;
+  if (const Arg *A = Args.getLastArgNoClaim(options::OPT_mabi_EQ);
+      A && StringRef(A->getValue()) != "aapcs")
+    return A;
+  if (const Arg *A = Args.getLastArgNoClaim(options::OPT_meabi);
+      A && StringRef(A->getValue()) != "default" &&
+      StringRef(A->getValue()) != "5")
+    return A;
+  return getHardFloatArg(Args);
+}
+
 // If -mfloat-abi=hard or -mhard-float are specified explicitly then check that
 // floating point registers are available on the target CPU.
 static void checkARMFloatABI(const Driver &D, const ArgList &Args,
                              bool HasFPRegs) {
   if (HasFPRegs)
     return;
-  const Arg *A =
-      Args.getLastArg(options::OPT_msoft_float, options::OPT_mhard_float,
-                      options::OPT_mfloat_abi_EQ);
-  if (A && (A->getOption().matches(options::OPT_mhard_float) ||
-            (A->getOption().matches(options::OPT_mfloat_abi_EQ) &&
-             A->getValue() == StringRef("hard"))))
+  if (const Arg *A = getHardFloatArg(Args))
     D.Diag(clang::diag::warn_drv_no_floating_point_registers)
         << A->getAsString(Args);
 }
@@ -287,6 +313,7 @@ void arm::setArchNameInTriple(const Driver &D, const ArgList &Args,
   bool IsMProfile =
       llvm::ARM::parseArchProfile(Suffix) == llvm::ARM::ProfileKind::M;
   bool ThumbDefault = IsMProfile ||
+                      (Triple.isBestaEABI() && Triple.isThumb()) ||
                       // Thumb2 is the default for V7 on Darwin.
                       (llvm::ARM::parseArchVersion(Suffix) == 7 &&
                        Triple.isOSBinFormatMachO()) ||
@@ -437,6 +464,10 @@ arm::FloatABI arm::getARMFloatABI(const ToolChain &TC, const ArgList &Args) {
 }
 
 arm::FloatABI arm::getDefaultFloatABI(const llvm::Triple &Triple) {
+  // The Besta SDK targets ARM7TDMI without hardware floating point.
+  if (Triple.isBestaEABI())
+    return FloatABI::Soft;
+
   auto SubArch = getARMSubArchVersionNumber(Triple);
   switch (Triple.getOS()) {
   case llvm::Triple::Darwin:

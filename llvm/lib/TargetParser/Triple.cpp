@@ -1237,6 +1237,16 @@ std::string Triple::normalize(StringRef Str, CanonicalForm Form) {
   ArchType Arch = UnknownArch;
   if (Components.size() > 0)
     Arch = parseArch(Components[0]);
+
+  // The GNU Besta SDK spells <arch>-besta-none-eabi as <arch>-none-bestaeabi.
+  // Split out the vendor before matching components; the ABI is ordinary EABI.
+  if ((Arch == arm || Arch == thumb) && Components.size() == 3 &&
+      Components[1] == "none" && Components[2] == "bestaeabi") {
+    Components[1] = "besta";
+    Components[2] = "none";
+    Components.push_back("eabi");
+  }
+
   VendorType Vendor = UnknownVendor;
   if (Components.size() > 1)
     Vendor = parseVendor(Components[1]);
@@ -2321,7 +2331,7 @@ unsigned Triple::getDefaultWCharSize() const {
     return 1;
   if (isArch16Bit())
     return 2;
-  if (isOSWindowsOrUEFI() || isPS())
+  if (isOSWindowsOrUEFI() || isPS() || isBestaEABI())
     return 2;
   if (isOSAIX() && isArch32Bit())
     return 2;

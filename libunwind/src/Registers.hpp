@@ -2424,6 +2424,7 @@ public:
   }
 
   void restoreSavedFloatRegisters() {
+#if !defined(_LIBUNWIND_ARM_NO_VFP)
     if (_saved_vfp_d0_d15) {
       if (_use_X_for_vfp_save)
         restoreVFPWithFLDMX(_vfp_d0_d15_pad);
@@ -2432,6 +2433,7 @@ public:
     }
     if (_saved_vfp_d16_d31)
       restoreVFPv3(_vfp_d16_d31);
+#endif
 #if defined(__ARM_WMMX)
     if (_saved_iwmmx)
       restoreiWMMX(_iwmmx);
@@ -2801,14 +2803,20 @@ inline const char *Registers_arm::getRegisterName(int regNum) {
 inline bool Registers_arm::validFloatRegister(int regNum) const {
   // NOTE: Consider the intel MMX registers floating points so the
   // __unw_get_fpreg can be used to transmit the 64-bit data back.
-  return ((regNum >= UNW_ARM_D0) && (regNum <= UNW_ARM_D31))
 #if defined(__ARM_WMMX)
-      || ((regNum >= UNW_ARM_WR0) && (regNum <= UNW_ARM_WR15))
+  if (regNum >= UNW_ARM_WR0 && regNum <= UNW_ARM_WR15)
+    return true;
 #endif
-      ;
+#if defined(_LIBUNWIND_ARM_NO_VFP)
+  (void)regNum;
+  return false;
+#else
+  return regNum >= UNW_ARM_D0 && regNum <= UNW_ARM_D31;
+#endif
 }
 
 inline unw_fpreg_t Registers_arm::getFloatRegister(int regNum) {
+#if !defined(_LIBUNWIND_ARM_NO_VFP)
   if (regNum >= UNW_ARM_D0 && regNum <= UNW_ARM_D15) {
     if (!_saved_vfp_d0_d15) {
       _saved_vfp_d0_d15 = true;
@@ -2827,6 +2835,7 @@ inline unw_fpreg_t Registers_arm::getFloatRegister(int regNum) {
     }
     return _vfp_d16_d31[regNum - UNW_ARM_D16];
   }
+#endif
 
 #if defined(__ARM_WMMX)
   if (regNum >= UNW_ARM_WR0 && regNum <= UNW_ARM_WR15) {
@@ -2842,6 +2851,7 @@ inline unw_fpreg_t Registers_arm::getFloatRegister(int regNum) {
 }
 
 inline void Registers_arm::setFloatRegister(int regNum, unw_fpreg_t value) {
+#if !defined(_LIBUNWIND_ARM_NO_VFP)
   if (regNum >= UNW_ARM_D0 && regNum <= UNW_ARM_D15) {
     if (!_saved_vfp_d0_d15) {
       _saved_vfp_d0_d15 = true;
@@ -2862,6 +2872,7 @@ inline void Registers_arm::setFloatRegister(int regNum, unw_fpreg_t value) {
     _vfp_d16_d31[regNum - UNW_ARM_D16] = value;
     return;
   }
+#endif
 
 #if defined(__ARM_WMMX)
   if (regNum >= UNW_ARM_WR0 && regNum <= UNW_ARM_WR15) {

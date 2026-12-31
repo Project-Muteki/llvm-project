@@ -29,6 +29,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/BLAKE3.h"
 #include "llvm/Support/Parallel.h"
 #include "llvm/Support/Path.h"
@@ -208,9 +209,11 @@ void elf::addReservedSymbols(Ctx &ctx) {
                      STV_HIDDEN);
 
   // __executable_start is not documented, but the expectation of at
-  // least the Android libc is that it points to the ELF header.
-  addOptionalRegular(ctx, "__executable_start", ctx.out.elfHeader.get(), 0,
-                     STV_HIDDEN);
+  // least the Android libc is that it points to the ELF header. Besta's
+  // first mapped section is determined later in addStartEndSymbols.
+  if (!ctx.arg.bestaLayout)
+    addOptionalRegular(ctx, "__executable_start", ctx.out.elfHeader.get(), 0,
+                       STV_HIDDEN);
 
   // __dso_handle symbol is passed to cxa_finalize as a marker to identify
   // each DSO. The address of the symbol doesn't matter as long as they are
@@ -671,6 +674,23 @@ unsigned elf::getSectionRank(Ctx &ctx, OutputSection &osec) {
   if (!(osec.flags & SHF_ALLOC))
     return rank | RF_NOT_ALLOC;
 
+  // Muteki maps the first load as PE .text, then optional .rdata and .data.
+  // Keep the CRT fragments around .text and place the arrays immediately
+  // after TLS. Use the usual TLS and NOBITS ordering for writable sections.
+  if (ctx.arg.bestaLayout) {
+    if (osec.flags & SHF_EXECINSTR)
+      return rank | (osec.name == ".init" ? 0 : osec.name == ".fini" ? 2 : 1);
+    if (!(osec.flags & SHF_WRITE))
+      return rank | RF_RODATA | (osec.name == ".eh_frame");
+    rank |= StringSwitch<unsigned>(osec.name)
+                .Case(".preinit_array", 0)
+                .Case(".init_array", 1)
+                .Case(".fini_array", 2)
+                .Case(".data.rel.ro", 3)
+                .Case(".got", 4)
+                .Default(5);
+  }
+
   // Sort sections based on their access permission in the following
   // order: R, RX, RXW, RW(RELRO), RW(non-RELRO).
   //
@@ -866,7 +886,8 @@ void Writer::setReservedSymbolSections() {
     if (p->p_type == PT_LOAD)
       last = p.get();
   for (OutputSection *os : ctx.outputSections)
-    if (os->ptLoad && !(os->ptLoad->p_flags & PF_W) && !isLarge(os))
+    if (os->ptLoad && !(os->ptLoad->p_flags & PF_W) && !isLarge(os) &&
+        (!ctx.arg.bestaLayout || (os->ptLoad->p_flags & PF_X)))
       lastRO = os;
 
   if (lastRO) {
@@ -1266,7 +1287,8 @@ static void sortSection(Ctx &ctx, OutputSection &osec,
   if (ctx.script->hasSectionsCommand)
     return;
 
-  if (name == ".init_array" || name == ".fini_array") {
+  if (name == ".init_array" || name == ".fini_array" ||
+      (ctx.arg.bestaLayout && name == ".preinit_array")) {
     osec.sortInitFini();
   } else if (name == ".ctors" || name == ".dtors") {
     osec.sortCtorsDtors();
@@ -2277,17 +2299,48 @@ void Writer::addStartEndSymbols() {
   // st_value but do not particularly care whether the symbols are defined or
   // not. We retain the output section so that the section indexes will be
   // correct.
-  auto define = [=](StringRef start, StringRef end, OutputSection *os) {
+  OutputSection *emptyBase = ctx.out.elfHeader.get();
+  uint64_t emptyOffset = 0;
+  auto define = [&](StringRef start, StringRef end, OutputSection *os) {
     if (os) {
       Defined *startSym = addOptionalRegular(ctx, start, os, 0);
       Defined *stopSym = addOptionalRegular(ctx, end, os, -1);
       if (startSym || stopSym)
         os->usedInExpression = true;
     } else {
-      addOptionalRegular(ctx, start, ctx.out.elfHeader.get(), 0);
-      addOptionalRegular(ctx, end, ctx.out.elfHeader.get(), 0);
+      addOptionalRegular(ctx, start, emptyBase, emptyOffset);
+      addOptionalRegular(ctx, end, emptyBase, emptyOffset);
     }
   };
+
+  if (ctx.arg.bestaLayout) {
+    // The converter can only rebase pointers within the mapped image. Point
+    // empty arrays at the end of the TLS template, or at the first load.
+    OutputSection *text = findSection(ctx, ".text");
+    OutputSection *init = findSection(ctx, ".init");
+    OutputSection *fini = findSection(ctx, ".fini");
+    if (OutputSection *first = init ? init : text) {
+      addOptionalRegular(ctx, "__executable_start", first, 0);
+      emptyBase = first;
+    }
+    if (OutputSection *last = fini ? fini : text)
+      addOptionalRegular(ctx, "__etext", last, -1);
+    if (OutputSection *tdata = findSection(ctx, ".tdata")) {
+      emptyBase = tdata;
+      emptyOffset = -1;
+      define("__tdata_start", "__tdata_end", tdata);
+      addOptionalRegular(ctx, "__tbss_start", tdata, -1);
+      // Initially empty. assignOffsets adds SIZEOF(.tbss) if present.
+      ctx.sym.bestaTbssEnd = addOptionalRegular(ctx, "__tbss_end", tdata, -1);
+    }
+    if (OutputSection *data = findSection(ctx, ".data"))
+      addOptionalRegular(ctx, "__data_start", data, 0, STV_DEFAULT);
+    if (OutputSection *bss = findSection(ctx, ".bss")) {
+      define("__bss_start__", "__bss_end__", bss);
+      addOptionalRegular(ctx, "_bss_end__", bss, -1);
+      addOptionalRegular(ctx, "__end__", bss, -1);
+    }
+  }
 
   define("__preinit_array_start", "__preinit_array_end", ctx.out.preinitArray);
   define("__init_array_start", "__init_array_end", ctx.out.initArray);
@@ -2351,9 +2404,8 @@ SmallVector<std::unique_ptr<PhdrEntry>, 0> Writer::createPhdrs() {
   uint64_t flags = computeFlags(ctx, PF_R);
   PhdrEntry *load = nullptr;
 
-  // nmagic or omagic output does not have PT_PHDR, PT_INTERP, or the readonly
-  // PT_LOAD.
-  if (!ctx.arg.nmagic && !ctx.arg.omagic) {
+  // nmagic, omagic and Besta images do not map the ELF headers.
+  if (!ctx.arg.nmagic && !ctx.arg.omagic && !ctx.arg.bestaLayout) {
     // The first phdr entry is PT_PHDR which describes the program header
     // itself.
     addHdr(PT_PHDR, PF_R)->add(ctx.out.programHeaders.get());
@@ -2447,6 +2499,11 @@ SmallVector<std::unique_ptr<PhdrEntry>, 0> Writer::createPhdrs() {
       tlsHdr->add(sec);
   if (tlsHdr->firstSec)
     ret.push_back(std::move(tlsHdr));
+
+  // elf2bestape accepts only PT_LOAD, PT_TLS and the PT_ARM_EXIDX added
+  // separately by finalizeSections, even when a build ID is present.
+  if (ctx.arg.bestaLayout)
+    return ret;
 
   // Add an entry for .dynamic.
   if (ctx.in.dynamic)

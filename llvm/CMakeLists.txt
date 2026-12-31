@@ -918,6 +918,7 @@ option(LLVM_INCLUDE_EXAMPLES "Generate build targets for the LLVM examples" ON)
 option(LLVM_BUILD_TESTS
   "Build LLVM unit tests. If OFF, just generate build targets." OFF)
 option(LLVM_INCLUDE_TESTS "Generate build targets for the LLVM unit tests." ON)
+option(LLVM_ENABLE_BESTA_TESTS "Enable the optional Muteki SDK integration tests" OFF)
 
 option(LLVM_INSTALL_GTEST
   "Install the llvm gtest library.  This should be on if you want to do
@@ -1505,6 +1506,11 @@ if (LLVM_INCLUDE_DOCS)
 endif()
 
 add_subdirectory(cmake/modules)
+
+if(LLVM_ENABLE_BESTA_TESTS)
+  add_subdirectory(${LLVM_THIRD_PARTY_DIR}/muteki-integration
+    ${CMAKE_CURRENT_BINARY_DIR}/third-party/muteki-integration)
+endif()
 
 # Do this last so that all lit targets have already been created.
 if (LLVM_INCLUDE_UTILS)

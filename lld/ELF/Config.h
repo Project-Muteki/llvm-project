@@ -524,6 +524,9 @@ struct Config {
   // if that's true.)
   bool isMips64EL;
 
+  // Use the Muteki applet layout unless a linker script supplies its own.
+  bool bestaLayout = false;
+
   // Holds set of ELF header flags for the target.
   uint32_t eflags = 0;
 
@@ -683,6 +686,7 @@ struct Ctx : CommonLinkerContext {
   struct ElfSym {
     // __bss_start
     Defined *bss;
+    Defined *bestaTbssEnd;
 
     // etext and _etext
     Defined *etext1;

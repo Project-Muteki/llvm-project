@@ -1,0 +1,13 @@
+# REQUIRES: muteki-sdk, muteki-cxx, qemu-arm
+
+# Only the exit stub uses Linux. No Muteki CRT, OS services or TLS under QEMU.
+# RUN: %gcc -c %S/Inputs/exit.s -o %t.exit.o
+# RUN: %gcc -O2 -c %S/Inputs/mixed-abi.c -o %t.gcc.o
+# RUN: %gxx -O2 -x c++ -c %S/Inputs/mixed-abi.c -o %t.gxx.o
+# RUN: %clang -O2 -c %S/Inputs/mixed-abi.c -o %t.clang.o
+# RUN: %clang -O2 -x c++ -c %S/Inputs/mixed-abi.c -o %t.clangxx.o
+# DEFINE: %{link} = %gcc -nostdlib -Wl,--fatal-warnings,-z,noexecstack,-e,_start %t.exit.o
+# RUN: %{link} %t.gcc.o %t.clangxx.o -o %t.gcc-caller
+# RUN: %qemu %t.gcc-caller
+# RUN: %{link} %t.clang.o %t.gxx.o -o %t.clang-caller
+# RUN: %qemu %t.clang-caller

@@ -1,0 +1,25 @@
+# REQUIRES: muteki-sdk, elf2bestape, pefile, pyelftools
+
+# Check every C image offline, even on hosts without either emulator.
+# RUN: %gcc -O2 %S/Inputs/applet.c -o %t.gcc.elf
+# RUN: elf2bestape --deterministic %t.gcc.elf -o %t.gcc.exe
+# RUN: %verify %t.gcc.elf %t.gcc.exe
+
+# RUN: %clang -O2 -c %S/Inputs/applet.c -o %t.o
+# RUN: %clang -fuse-ld=ld %t.o -o %t.gnu.elf
+# RUN: elf2bestape --deterministic %t.gnu.elf -o %t.gnu.exe
+# RUN: %verify %t.gnu.elf %t.gnu.exe
+# RUN: %clang %t.o -o %t.lld.elf
+# RUN: elf2bestape --deterministic %t.lld.elf -o %t.lld.exe
+# RUN: %verify %t.lld.elf %t.lld.exe
+# RUN: %clang -Wl,--gc-sections %t.o -o %t.gc.elf
+# RUN: elf2bestape --deterministic %t.gc.elf -o %t.gc.exe
+# RUN: %verify %t.gc.elf %t.gc.exe
+
+# RUN: %clang -O2 -mthumb -c %S/Inputs/applet.c -o %t.thumb.o
+# RUN: %clang -fuse-ld=ld %t.thumb.o -o %t.thumb-gnu.elf
+# RUN: elf2bestape --deterministic %t.thumb-gnu.elf -o %t.thumb-gnu.exe
+# RUN: %verify %t.thumb-gnu.elf %t.thumb-gnu.exe
+# RUN: %clang %t.thumb.o -o %t.thumb-lld.elf
+# RUN: elf2bestape --deterministic %t.thumb-lld.elf -o %t.thumb-lld.exe
+# RUN: %verify %t.thumb-lld.elf %t.thumb-lld.exe

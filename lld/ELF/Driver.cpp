@@ -161,7 +161,8 @@ static std::tuple<ELFKind, uint16_t, uint8_t> parseEmulation(Ctx &ctx,
       StringSwitch<std::pair<ELFKind, uint16_t>>(s)
           .Cases({"aarch64elf", "aarch64linux"}, {ELF64LEKind, EM_AARCH64})
           .Cases({"aarch64elfb", "aarch64linuxb"}, {ELF64BEKind, EM_AARCH64})
-          .Cases({"armelf", "armelf_linux_eabi"}, {ELF32LEKind, EM_ARM})
+          .Cases({"armelf", "armelf_linux_eabi", "armelf_besta"},
+                 {ELF32LEKind, EM_ARM})
           .Cases({"armelfb", "armelfb_linux_eabi"}, {ELF32BEKind, EM_ARM})
           .Case("elf32_x86_64", {ELF32LEKind, EM_X86_64})
           .Cases({"elf32btsmip", "elf32btsmipn32"}, {ELF32BEKind, EM_MIPS})
@@ -1938,13 +1939,31 @@ static void setConfigs(Ctx &ctx, opt::InputArgList &args) {
   ELFKind k = ctx.arg.ekind;
   uint16_t m = ctx.arg.emachine;
 
+  bool besta = ctx.arg.emulation == "armelf_besta" && !ctx.arg.relocatable;
+  if (besta) {
+    if (ctx.arg.pie || ctx.arg.shared)
+      ErrAlways(ctx) << "armelf_besta requires a static executable";
+    // elf2bestape rebases absolute pointers using the retained relocations.
+    // Linker-generated veneers have no such records and must be PC-relative.
+    ctx.arg.emitRelocs = true;
+    if (!args.hasArg(OPT_target2))
+      ctx.arg.target2 = Target2Policy::Rel;
+    // A full SECTIONS script replaces the native layout. INSERT fragments
+    // and scripts that only define symbols still augment the default layout.
+    ctx.arg.bestaLayout =
+        !ctx.script->hasSectionsCommand && !ctx.script->hasPhdrsCommands();
+    if (ctx.arg.bestaLayout) {
+      ctx.arg.zRelro = false;
+      ctx.arg.zSeparate = SeparateSegmentKind::Loadable;
+    }
+  }
   ctx.arg.copyRelocs = (ctx.arg.relocatable || ctx.arg.emitRelocs);
   ctx.arg.is64 = (k == ELF64LEKind || k == ELF64BEKind);
   ctx.arg.isLE = (k == ELF32LEKind || k == ELF64LEKind);
   ctx.arg.endianness = ctx.arg.isLE ? endianness::little : endianness::big;
   ctx.arg.isMips64EL = (k == ELF64LEKind && m == EM_MIPS);
   ctx.arg.isPic = ctx.arg.pie || ctx.arg.shared;
-  ctx.arg.picThunk = args.hasArg(OPT_pic_veneer, ctx.arg.isPic);
+  ctx.arg.picThunk = besta || args.hasArg(OPT_pic_veneer, ctx.arg.isPic);
   ctx.arg.wordsize = ctx.arg.is64 ? 8 : 4;
 
   // ELF defines two different ways to store relocation addends as shown below:
@@ -2127,8 +2146,9 @@ void LinkerDriver::createFiles(opt::InputArgList &args) {
   // For --{push,pop}-state.
   std::vector<std::tuple<bool, bool, bool>> stack;
 
-  // -r implies -Bstatic and has precedence over -Bdynamic.
-  ctx.arg.isStatic = ctx.arg.relocatable;
+  // Besta defaults to static archives. -r implies -Bstatic and has precedence
+  // over -Bdynamic.
+  ctx.arg.isStatic = ctx.arg.relocatable || ctx.arg.emulation == "armelf_besta";
 
   // Iterate over argv to process input files and positional arguments.
   std::optional<MemoryBufferRef> defaultScript;

@@ -39,6 +39,7 @@ public:
   bool initGCCInstallation(const llvm::Triple &Triple,
                            const llvm::opt::ArgList &Args);
   bool hasValidGCCInstallation() const { return IsGCCInstallationValid; }
+  bool hasBestaLLVMSDK() const { return BestaLLVMSDK; }
   bool isBareMetal() const override { return true; }
   bool isCrossCompiling() const override { return true; }
   bool HasNativeLLVMSupport() const override { return true; }
@@ -60,6 +61,9 @@ public:
 
   RuntimeLibType GetDefaultRuntimeLibType() const override;
 
+  CXXStdlibType GetCXXStdlibType(const llvm::opt::ArgList &Args) const override;
+  RuntimeLibType
+  GetRuntimeLibType(const llvm::opt::ArgList &Args) const override;
   UnwindLibType GetUnwindLibType(const llvm::opt::ArgList &Args) const override;
 
   void
@@ -77,14 +81,19 @@ public:
                            llvm::opt::ArgStringList &CC1Args) const override;
   std::string computeSysRoot() const override;
   std::string getCompilerRTPath() const override;
+  std::string getCompilerRT(const llvm::opt::ArgList &Args, StringRef Component,
+                            FileType Type = FT_Static,
+                            bool IsFortran = false) const override;
   SanitizerMask
   getSupportedSanitizers(BoundArch BA,
                          Action::OffloadKind DeviceOffloadKind) const override;
 
 private:
+  void initBestaPaths(const llvm::opt::ArgList &Args);
+  bool BestaLLVMSDK = false;
   std::string SysRoot;
 
-  bool IsGCCInstallationValid;
+  bool IsGCCInstallationValid = false;
 };
 
 } // namespace toolchains

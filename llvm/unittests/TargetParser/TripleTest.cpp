@@ -1942,6 +1942,41 @@ TEST(TripleTest, GetDefaultDebuggerTuning) {
   EXPECT_EQ(DebuggerKind::GDB, Triple().getDefaultDebuggerTuning());
 }
 
+TEST(TripleTest, BestaEABI) {
+  EXPECT_EQ("besta", Triple::getVendorTypeName(Triple::Besta));
+  for (StringRef Arch : {"arm", "armv4t", "thumb", "thumbv7m"}) {
+    SCOPED_TRACE(Arch.str());
+    std::string Legacy = (Arch + "-none-bestaeabi").str();
+    std::string Canonical = (Arch + "-besta-none-eabi").str();
+    EXPECT_EQ(Canonical, Triple::normalize(Legacy));
+    EXPECT_EQ(Canonical, Triple::normalize(Canonical));
+    Triple T(Canonical);
+    EXPECT_EQ(Triple::Besta, T.getVendor());
+    EXPECT_EQ(Triple::UnknownOS, T.getOS());
+    EXPECT_EQ(Triple::EABI, T.getEnvironment());
+    EXPECT_EQ(Triple::ELF, T.getObjectFormat());
+    EXPECT_EQ(FloatABI::Soft, T.getDefaultFloatABI());
+    EXPECT_TRUE(T.isTargetAEABI());
+    EXPECT_TRUE(T.isTargetEHABICompatible());
+    EXPECT_TRUE(T.isBestaEABI());
+  }
+  EXPECT_EQ("arm-besta-none-eabi-unknown",
+            Triple::normalize("arm-none-bestaeabi",
+                              Triple::CanonicalForm::FIVE_IDENT));
+  EXPECT_EQ("arm-unknown-none-eabi", Triple::normalize("arm-none-eabi"));
+  for (StringRef Name : {"arm-none-bestaeabihf", "arm-none-bestaeabi-extra",
+                         "aarch64-none-bestaeabi", "armeb-none-bestaeabi"})
+    EXPECT_EQ(Name, Triple::normalize(Name));
+
+  EXPECT_TRUE(Triple("arm-besta-unknown-eabi").isBestaEABI());
+  for (StringRef Name : {"arm-unknown-none-eabi", "arm-pc-none-eabi",
+                         "thumbeb-besta-none-eabi", "arm-besta-linux-eabi",
+                         "arm-besta-none-eabihf", "arm-besta-none-eabi-coff"}) {
+    SCOPED_TRACE(Name.str());
+    EXPECT_FALSE(Triple(Name).isBestaEABI());
+  }
+}
+
 TEST(TripleTest, Normalization) {
 
   EXPECT_EQ("unknown", Triple::normalize(""));
@@ -4234,10 +4269,13 @@ TEST(TripleTest, DefaultWCharSize) {
   EXPECT_EQ(4u, Triple("amdgcn-amd-amdhsa").getDefaultWCharSize());
   EXPECT_EQ(4u, Triple("nvptx64-nvidia-cuda").getDefaultWCharSize());
   EXPECT_EQ(4u, Triple("armv7-unknown-linux-gnueabi").getDefaultWCharSize());
+  EXPECT_EQ(4u, Triple("arm-unknown-none-eabi").getDefaultWCharSize());
   EXPECT_EQ(4u, Triple("s390x-none-zos").getDefaultWCharSize());
   EXPECT_EQ(4u, Triple("powerpc64-ibm-aix").getDefaultWCharSize());
   EXPECT_EQ(4u, Triple("").getDefaultWCharSize());
 
+  EXPECT_EQ(2u, Triple("arm-besta-none-eabi").getDefaultWCharSize());
+  EXPECT_EQ(2u, Triple("thumbv4t-besta-none-eabi").getDefaultWCharSize());
   EXPECT_EQ(2u, Triple("x86_64-pc-windows-msvc").getDefaultWCharSize());
   EXPECT_EQ(2u, Triple("aarch64-pc-windows-msvc").getDefaultWCharSize());
   EXPECT_EQ(2u, Triple("x86_64-w64-windows-gnu").getDefaultWCharSize());

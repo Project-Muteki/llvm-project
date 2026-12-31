@@ -373,6 +373,11 @@ def err_drv_alignment_not_power_of_two : Error<"alignment is not a power of 2 in
 def err_drv_invalid_remap_file : Error<
     "invalid option '%0' not of the form <from-file>;<to-file>">;
 def err_drv_invalid_gcc_install_dir : Error<"'%0' does not contain a GCC installation">;
+def err_drv_besta_incompatible_sdk : Error<
+  "argument '%0' is incompatible with the %select{GNU|LLVM}1 Besta SDK">;
+def err_drv_besta_missing_sdk_file : Error<
+  "cannot find '%0' in the Muteki SDK; specify --gcc-toolchain=<prefix> "
+  "or --sysroot=<target-directory>">;
 def err_drv_invalid_gcc_output_type : Error<
     "invalid output type '%0' for use with gcc tool">;
 def err_drv_cc_print_options_failure : Error<

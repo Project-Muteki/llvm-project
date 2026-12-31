@@ -110,6 +110,12 @@ ARMELFMCAsmInfo::ARMELFMCAsmInfo(const Triple &TheTriple,
   if ((TheTriple.getArch() == Triple::armeb) ||
       (TheTriple.getArch() == Triple::thumbeb))
     IsLittleEndian = false;
+
+  // The Muteki linker turns .note.GNU-stack into a PT_GNU_STACK segment,
+  // which the Besta applet converter cannot represent.
+  if (TheTriple.isBestaEABI())
+    EmitELFStackSection = false;
+
   // Thumb encoding uses compressed instruction byte-order
   CompInstByteOrderFeature = ARM::ModeThumb;
 

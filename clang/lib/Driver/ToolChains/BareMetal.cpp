@@ -20,6 +20,7 @@
 #include "clang/Driver/MultilibBuilder.h"
 #include "clang/Options/Options.h"
 #include "llvm/Option/ArgList.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/VirtualFileSystem.h"
 
@@ -143,13 +144,12 @@ static std::string computeClangRuntimesSysRoot(const Driver &D,
   return std::string(SysRootDir);
 }
 
-// Only consider the GCC toolchain based on the values provided through the
-// `--gcc-toolchain` and `--gcc-install-dir` flags. The function below returns
-// whether the GCC toolchain was initialized successfully.
+// Only Besta automatically looks for a GCC installation. Other targets opt in
+// with --gcc-toolchain or --gcc-install-dir.
 bool BareMetal::initGCCInstallation(const llvm::Triple &Triple,
                                     const llvm::opt::ArgList &Args) {
-  if (Args.getLastArg(options::OPT_gcc_toolchain) ||
-      Args.getLastArg(clang::options::OPT_gcc_install_dir_EQ)) {
+  if (Triple.isBestaEABI() || Args.getLastArg(options::OPT_gcc_toolchain) ||
+      Args.getLastArg(options::OPT_gcc_install_dir_EQ)) {
     GCCInstallation.init(Triple, Args);
     return GCCInstallation.isValid();
   }
@@ -177,8 +177,8 @@ static bool detectGCCToolchainAdjacent(const Driver &D) {
 // To use the `clang-runtimes` path, ensure that `../<target-triple>/lib/crt0.o`
 // does not exist relative to the driver.
 std::string BareMetal::computeSysRoot() const {
-  // Use Baremetal::sysroot if it has already been set.
-  if (!SysRoot.empty())
+  // Don't fall back to generic clang-runtimes for a missing Muteki SDK.
+  if (!SysRoot.empty() || getTriple().isBestaEABI())
     return SysRoot;
 
   // Use the sysroot specified via the `--sysroot` command-line flag, if
@@ -206,7 +206,20 @@ std::string BareMetal::computeSysRoot() const {
   return computeClangRuntimesSysRoot(D, /*IncludeTriple*/ true);
 }
 
+// Arm and Thumb share one Arm-state compiler-rt archive.
+static constexpr llvm::StringLiteral BestaBuiltins =
+    "libclang_rt.builtins-armv4t.a";
+
+std::string BareMetal::getCompilerRT(const ArgList &Args, StringRef Component,
+                                     FileType Type, bool IsFortran) const {
+  if (BestaLLVMSDK && Component == "builtins" && Type == FT_Static && !IsFortran)
+    return (getCompilerRTPath() + "/" + BestaBuiltins).str();
+  return ToolChain::getCompilerRT(Args, Component, Type, IsFortran);
+}
+
 std::string BareMetal::getCompilerRTPath() const {
+  if (BestaLLVMSDK)
+    return SysRoot + "/lib";
   const Driver &D = getDriver();
   if (IsGCCInstallationValid || detectGCCToolchainAdjacent(getDriver())) {
     SmallString<128> Path(D.ResourceDir);
@@ -225,13 +238,80 @@ static void addMultilibsFilePaths(const Driver &D, const MultilibSet &Multilibs,
       addPathIfExists(D, InstallPath + Path, Paths);
 }
 
-// GCC mutltilibs will only work for those targets that have their multlib
-// structure encoded into GCCInstallation. Of the targets supported by the
-// Baremetal toolchain only RISCV and CSKY have GCC multilibs hardcoded in
-// GCCInstallation.
+// Muteki has a single multilib. Keep SDK paths separate from the generic
+// Clang runtime directories, even when the SDK is absent (compile-only).
+void BareMetal::initBestaPaths(const ArgList &Args) {
+  const Driver &D = getDriver();
+  getFilePaths().clear();
+  getLibraryPaths().clear();
+  SysRoot = D.SysRoot;
+  const Arg *GCC = Args.getLastArg(options::OPT_gcc_toolchain,
+                                   options::OPT_gcc_install_dir_EQ,
+                                   options::OPT_gcc_triple_EQ);
+  if (!SysRoot.empty()) {
+    // The marker survives partial installs and is present during bootstrap.
+    // Also recognize C sysroots built before the marker was introduced.
+    auto &VFS = D.getVFS();
+    BestaLLVMSDK = VFS.exists(SysRoot + "/lib/besta-llvm") ||
+                   VFS.exists(SysRoot + "/lib/" + BestaBuiltins) ||
+                   (VFS.exists(SysRoot + "/lib/libunwind.a") &&
+                    VFS.exists(SysRoot + "/lib/crtbegin.o"));
+  } else if (!GCC) {
+    SmallString<128> Root(D.Dir);
+    llvm::sys::path::append(Root, "..", "lib", "clang-runtimes",
+                            "arm-besta-none-eabi");
+    llvm::sys::path::remove_dots(Root, /*remove_dot_dot=*/true);
+    if (D.getVFS().exists(Root)) {
+      BestaLLVMSDK = true;
+      SysRoot = std::string(Root);
+    }
+  }
+
+  if (BestaLLVMSDK && GCC)
+    D.Diag(diag::err_drv_besta_incompatible_sdk) << GCC->getAsString(Args) << 1;
+  if (const Arg *A = Args.getLastArg(options::OPT_stdlib_EQ)) {
+    if (GetCXXStdlibType(Args) != GetDefaultCXXStdlibType())
+      D.Diag(diag::err_drv_besta_incompatible_sdk)
+          << A->getAsString(Args) << BestaLLVMSDK;
+  }
+  if (BestaLLVMSDK) {
+    Multilibs.push_back(Multilib());
+    SelectedMultilibs.push_back(Multilib());
+    getFilePaths().push_back(SysRoot + "/lib");
+    return;
+  }
+
+  IsGCCInstallationValid = initGCCInstallation(getTriple(), Args);
+  SmallString<128> Prefix(D.Dir);
+  if (IsGCCInstallationValid) {
+    Multilibs = GCCInstallation.getMultilibs();
+    SelectedMultilibs.push_back(GCCInstallation.getMultilib());
+    getFilePaths().push_back(GCCInstallation.getInstallPath().str());
+    Prefix = GCCInstallation.getParentLibPath();
+  }
+  llvm::sys::path::append(Prefix, "..");
+  llvm::sys::path::remove_dots(Prefix, /*remove_dot_dot=*/true);
+  if (Prefix.empty())
+    Prefix = ".";
+  if (IsGCCInstallationValid)
+    getProgramPaths().insert(getProgramPaths().begin(),
+                             (Prefix + "/bin").str());
+  if (SysRoot.empty()) {
+    llvm::sys::path::append(Prefix, arm::BestaGCCTriple);
+    if (IsGCCInstallationValid || D.getVFS().exists(Prefix))
+      SysRoot = std::string(Prefix);
+  }
+  if (!SysRoot.empty())
+    getFilePaths().push_back(SysRoot + "/lib");
+}
+
 BareMetal::BareMetal(const Driver &D, const llvm::Triple &Triple,
                      const ArgList &Args)
     : Generic_ELF(D, Triple, Args) {
+  if (Triple.isBestaEABI()) {
+    initBestaPaths(Args);
+    return;
+  }
   IsGCCInstallationValid = initGCCInstallation(Triple, Args);
   std::string ComputedSysRoot = computeSysRoot();
   if (IsGCCInstallationValid) {
@@ -310,22 +390,49 @@ Tool *BareMetal::buildStaticLibTool() const {
 }
 
 ToolChain::CXXStdlibType BareMetal::GetDefaultCXXStdlibType() const {
-  if ((getTriple().isRISCV() || getTriple().isCSKY()) && IsGCCInstallationValid)
+  if ((getTriple().isBestaEABI() && !BestaLLVMSDK) ||
+      ((getTriple().isRISCV() || getTriple().isCSKY()) &&
+       IsGCCInstallationValid))
     return ToolChain::CST_Libstdcxx;
   return ToolChain::CST_Libcxx;
 }
 
 ToolChain::RuntimeLibType BareMetal::GetDefaultRuntimeLibType() const {
-  if ((getTriple().isRISCV() || getTriple().isCSKY()) && IsGCCInstallationValid)
+  if ((getTriple().isBestaEABI() && !BestaLLVMSDK) ||
+      ((getTriple().isRISCV() || getTriple().isCSKY()) &&
+       IsGCCInstallationValid))
     return ToolChain::RLT_Libgcc;
   return ToolChain::RLT_CompilerRT;
+}
+
+// Host build-time defaults (CLANG_DEFAULT_CXX_STDLIB and CLANG_DEFAULT_RTLIB)
+// do not describe either Besta SDK.
+ToolChain::CXXStdlibType
+BareMetal::GetCXXStdlibType(const ArgList &Args) const {
+  if (getTriple().isBestaEABI() && !Args.hasArg(options::OPT_stdlib_EQ))
+    return GetDefaultCXXStdlibType();
+  return ToolChain::GetCXXStdlibType(Args);
+}
+
+ToolChain::RuntimeLibType
+BareMetal::GetRuntimeLibType(const ArgList &Args) const {
+  if (getTriple().isBestaEABI() && !Args.hasArg(options::OPT_rtlib_EQ))
+    return GetDefaultRuntimeLibType();
+  return ToolChain::GetRuntimeLibType(Args);
 }
 
 // TODO: Add a validity check for GCCInstallation.
 //       If valid, use `UNW_Libgcc`; otherwise, use `UNW_None`.
 ToolChain::UnwindLibType
 BareMetal::GetUnwindLibType(const llvm::opt::ArgList &Args) const {
-  if (getTriple().isRISCV() || getTriple().isCSKY())
+  if (BestaLLVMSDK) {
+    StringRef Lib = Args.getLastArgValue(options::OPT_unwindlib_EQ, "platform");
+    if (Lib == "platform")
+      return GetRuntimeLibType(Args) == RLT_None ? UNW_None : UNW_CompilerRT;
+    return ToolChain::GetUnwindLibType(Args);
+  }
+  if (getTriple().isRISCV() || getTriple().isCSKY() ||
+      getTriple().isBestaEABI())
     return ToolChain::UNW_None;
 
   return ToolChain::GetUnwindLibType(Args);
@@ -349,6 +456,10 @@ void BareMetal::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
 
   const Driver &D = getDriver();
 
+  if (BestaLLVMSDK) {
+    addSystemInclude(DriverArgs, CC1Args, SysRoot + "/include");
+    return;
+  }
   if (std::optional<std::string> Path = getStdlibIncludePath())
     addSystemInclude(DriverArgs, CC1Args, *Path);
 
@@ -405,6 +516,10 @@ void BareMetal::AddClangCXXStdlibIncludeArgs(const ArgList &DriverArgs,
                         options::OPT_nostdincxx))
     return;
 
+  if (BestaLLVMSDK) {
+    addSystemInclude(DriverArgs, CC1Args, SysRoot + "/include/c++/v1");
+    return;
+  }
   const Driver &D = getDriver();
   StringRef Target = getTripleString();
 
@@ -437,6 +552,8 @@ void BareMetal::AddClangCXXStdlibIncludeArgs(const ArgList &DriverArgs,
   }
   case ToolChain::CST_Libstdcxx:
     addLibStdCxxIncludePaths(DriverArgs, CC1Args);
+    if (getTriple().isBestaEABI() && IsGCCInstallationValid)
+      return; // Don't mix in headers from a different GCC version.
     break;
   }
 
@@ -545,6 +662,98 @@ void baremetal::StaticLibTool::ConstructJob(Compilation &C, const JobAction &JA,
                                          Exec, CmdArgs, Inputs, Output));
 }
 
+// elf2bestape needs a static ELF image with its symbol table intact. Check
+// flags forwarded directly to the linker as well as driver options.
+static bool checkBestaLinkOptions(const ToolChain &TC, const ArgList &Args,
+                                  bool &Relocatable) {
+  auto Unsupported = [&](const Arg *A) {
+    TC.getDriver().Diag(diag::err_drv_unsupported_opt_for_target)
+        << A->getAsString(Args) << TC.getTripleString();
+    return false;
+  };
+  // The SDK has no profiling libc (libc_p.a).
+  if (const Arg *A = Args.getLastArg(options::OPT_s, options::OPT_shared,
+                                     options::OPT_static_pie, options::OPT_pg,
+                                     options::OPT_p))
+    return Unsupported(A);
+  if (const Arg *A = Args.getLastArg(options::OPT_pie, options::OPT_no_pie);
+      A && A->getOption().matches(options::OPT_pie))
+    return Unsupported(A);
+  if (const Arg *A = Args.getLastArg(options::OPT_fuse_ld_EQ)) {
+    StringRef LD = A->getValue();
+    if (!LD.empty() && LD != "ld" && LD != "bfd" && LD != "lld" &&
+        !llvm::sys::path::is_absolute(LD))
+      return Unsupported(A);
+  }
+  for (const Arg *A :
+       Args.filtered(options::OPT_Wl_COMMA, options::OPT_Xlinker))
+    for (StringRef Flag : A->getValues()) {
+      if (Flag == "-s" || Flag == "-strip-all" || Flag == "--strip-all" ||
+          Flag == "-pie" || Flag == "--pie" || Flag == "-shared" ||
+          Flag == "--shared")
+        return Unsupported(A);
+      if (Flag == "-r" || Flag == "--relocatable")
+        Relocatable = true;
+    }
+  return true;
+}
+
+// Use exact paths for the standalone SDK, even with -B or -L overrides.
+// A missing runtime must not be satisfied by a different SDK.
+static bool addBestaLLVMFiles(const BareMetal &TC, const ArgList &Args,
+                              ArgStringList &CmdArgs,
+                              std::initializer_list<StringRef> Names) {
+  for (StringRef Name : Names) {
+    std::string Path = (TC.getCompilerRTPath() + "/" + Name).str();
+    if (!TC.getVFS().exists(Path)) {
+      TC.getDriver().Diag(diag::err_drv_besta_missing_sdk_file) << Path;
+      return false;
+    }
+    CmdArgs.push_back(Args.MakeArgString(Path));
+  }
+  return true;
+}
+
+static bool addBestaLLVMArchives(const BareMetal &TC, const ArgList &Args,
+                                 ArgStringList &CmdArgs) {
+  CmdArgs.push_back("--start-group");
+  if (TC.ShouldLinkCXXStdlib(Args)) {
+    if (!addBestaLLVMFiles(TC, Args, CmdArgs, {"libc++.a"}))
+      return false;
+    if (Args.hasArg(options::OPT_fexperimental_library) &&
+        !addBestaLLVMFiles(TC, Args, CmdArgs, {"libc++experimental.a"}))
+      return false;
+    if (!addBestaLLVMFiles(TC, Args, CmdArgs, {"libc++abi.a", "libm.a"}))
+      return false;
+  }
+  if (TC.GetRuntimeLibType(Args) != ToolChain::RLT_None &&
+      !addBestaLLVMFiles(TC, Args, CmdArgs, {BestaBuiltins}))
+    return false;
+  if (TC.GetUnwindLibType(Args) != ToolChain::UNW_None &&
+      !addBestaLLVMFiles(TC, Args, CmdArgs, {"libunwind.a"}))
+    return false;
+  if (!Args.hasArg(options::OPT_nolibc) &&
+      !addBestaLLVMFiles(TC, Args, CmdArgs,
+                         {"libc.a", "libmuteki-osdep.a", "libmuteki-shims.a"}))
+    return false;
+  CmdArgs.push_back("--end-group");
+  return true;
+}
+
+static bool addBestaCRTs(const ToolChain &TC, const ArgList &Args,
+                         ArgStringList &CmdArgs,
+                         std::initializer_list<const char *> Names) {
+  for (const char *Name : Names) {
+    auto Path = TC.GetFilePathIfExists(Name);
+    if (!Path) {
+      TC.getDriver().Diag(diag::err_drv_besta_missing_sdk_file) << Name;
+      return false;
+    }
+    CmdArgs.push_back(Args.MakeArgString(*Path));
+  }
+  return true;
+}
+
 void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
                                      const InputInfo &Output,
                                      const InputInfoList &Inputs,
@@ -556,10 +765,53 @@ void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   const Driver &D = getToolChain().getDriver();
   const llvm::Triple::ArchType Arch = TC.getArch();
   const llvm::Triple &Triple = getToolChain().getEffectiveTriple();
+  const bool IsBesta = Triple.isBestaEABI();
+  // --ld-path selects an executable, not a linker flavor. The Muteki GNU
+  // linker remains available with -fuse-ld=ld or -fuse-ld=bfd.
+  const bool UseBestaLLD =
+      IsBesta && Args.getLastArgValue(options::OPT_fuse_ld_EQ, "lld") == "lld";
+  bool PartialBestaLink = IsBesta && Args.hasArg(options::OPT_r);
+  if (IsBesta && !checkBestaLinkOptions(TC, Args, PartialBestaLink))
+    return;
   const bool IsStaticPIE = getStaticPIE(Args, TC);
+  const bool NeedCRTs =
+      !PartialBestaLink &&
+      !Args.hasArg(options::OPT_nostdlib, options::OPT_nostartfiles);
+  const bool NeedLibs =
+      !PartialBestaLink &&
+      !Args.hasArg(options::OPT_nostdlib, options::OPT_nodefaultlibs);
+  const bool BestaLLVM = TC.hasBestaLLVMSDK();
+  if (IsBesta && NeedLibs) {
+    auto CheckLibrary = [&](OptSpecifier Opt, StringRef GNU, StringRef LLVM,
+                            unsigned InvalidName) {
+      const Arg *A = Args.getLastArg(Opt);
+      if (!A)
+        return true;
+      StringRef Lib = A->getValue();
+      if (Lib == "platform" || Lib == "none" || Lib == (BestaLLVM ? LLVM : GNU))
+        return true;
+      if (Lib == (BestaLLVM ? GNU : LLVM))
+        D.Diag(diag::err_drv_besta_incompatible_sdk)
+            << A->getAsString(Args) << BestaLLVM;
+      else
+        D.Diag(InvalidName) << A->getAsString(Args);
+      return false;
+    };
+    if (!CheckLibrary(options::OPT_rtlib_EQ, "libgcc", "compiler-rt",
+                      diag::err_drv_invalid_rtlib_name) ||
+        !CheckLibrary(options::OPT_unwindlib_EQ, "libgcc", "libunwind",
+                      diag::err_drv_invalid_unwindlib_name))
+      return;
+  }
+  if (IsBesta && NeedLibs && !TC.hasValidGCCInstallation() &&
+      TC.GetRuntimeLibType(Args) == ToolChain::RLT_Libgcc) {
+    D.Diag(diag::err_drv_besta_missing_sdk_file) << "libgcc.a";
+    return;
+  }
 
-  if (!D.SysRoot.empty())
-    CmdArgs.push_back(Args.MakeArgString("--sysroot=" + D.SysRoot));
+  std::string SysRoot = IsBesta ? TC.computeSysRoot() : D.SysRoot;
+  if (!SysRoot.empty())
+    CmdArgs.push_back(Args.MakeArgString("--sysroot=" + SysRoot));
 
   CmdArgs.push_back("-Bstatic");
   if (IsStaticPIE) {
@@ -569,7 +821,19 @@ void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     CmdArgs.push_back("text");
   }
 
-  if (const char *LDMOption = getLDMOption(TC.getTriple(), Args)) {
+  if (IsBesta) {
+    CmdArgs.append({"-m", "armelf_besta"});
+    if (!PartialBestaLink) {
+      if (UseBestaLLD)
+        CmdArgs.push_back("--emit-relocs");
+      else
+        CmdArgs.append({"-X", "-d", "-q"});
+      // Neither linker emits relocations for absolute addresses in generated
+      // Arm/Thumb veneers. elf2bestape cannot rebase those literals.
+      CmdArgs.push_back("--pic-veneer");
+      CmdArgs.append({"-z", "max-page-size=0x1000", "-z", "separate-code"});
+    }
+  } else if (const char *LDMOption = getLDMOption(TC.getTriple(), Args)) {
     CmdArgs.push_back("-m");
     CmdArgs.push_back(LDMOption);
   } else {
@@ -592,11 +856,15 @@ void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     CmdArgs.push_back(Arch == llvm::Triple::aarch64_be ? "-EB" : "-EL");
   }
 
-  bool NeedCRTs =
-      !Args.hasArg(options::OPT_nostdlib, options::OPT_nostartfiles);
-
-  const char *CRTBegin, *CRTEnd;
-  if (NeedCRTs) {
+  const char *CRTBegin, *CRTEnd = nullptr;
+  if (NeedCRTs && BestaLLVM) {
+    if (!addBestaLLVMFiles(TC, Args, CmdArgs, {"crtbegin.o", "crt0.o"}))
+      return;
+  } else if (NeedCRTs && IsBesta) {
+    TC.addFastMathRuntimeIfAvailable(Args, CmdArgs);
+    if (!addBestaCRTs(TC, Args, CmdArgs, {"crti.o", "crtbegin.o", "crt0.o"}))
+      return;
+  } else if (NeedCRTs) {
     if (!Args.hasArg(options::OPT_r)) {
       const char *crt = "crt0.o";
       if (IsStaticPIE)
@@ -630,8 +898,12 @@ void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
 
   Args.addAllArgs(CmdArgs, {options::OPT_L});
   TC.AddFilePathLibArgs(Args, CmdArgs);
-  Args.addAllArgs(CmdArgs, {options::OPT_u, options::OPT_T_Group,
-                            options::OPT_s, options::OPT_t, options::OPT_r});
+  if (IsBesta) // -r is already forwarded by AddLinkerInputs.
+    Args.addAllArgs(CmdArgs,
+                    {options::OPT_u, options::OPT_T_Group, options::OPT_t});
+  else
+    Args.addAllArgs(CmdArgs, {options::OPT_u, options::OPT_T_Group,
+                              options::OPT_s, options::OPT_t, options::OPT_r});
 
   for (const auto &LibPath : TC.getLibraryPaths())
     CmdArgs.push_back(Args.MakeArgString(llvm::Twine("-L", LibPath)));
@@ -640,11 +912,12 @@ void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     addLTOOptions(TC, Args, CmdArgs, Output, Inputs, LTO == LTOK_Thin);
 
   AddLinkerInputs(TC, Inputs, Args, CmdArgs, JA);
-  TC.addProfileRTLibs(Args, CmdArgs);
+  if (!IsBesta || NeedLibs)
+    TC.addProfileRTLibs(Args, CmdArgs);
 
-  if (TC.ShouldLinkCXXStdlib(Args)) {
+  if (!BestaLLVM && !PartialBestaLink && TC.ShouldLinkCXXStdlib(Args)) {
     bool OnlyLibstdcxxStatic = Args.hasArg(options::OPT_static_libstdcxx) &&
-                               !Args.hasArg(options::OPT_static);
+                               !Args.hasArg(options::OPT_static) && !IsBesta;
     if (OnlyLibstdcxxStatic)
       CmdArgs.push_back("-Bstatic");
     TC.AddCXXStdlibLibArgs(Args, CmdArgs);
@@ -653,20 +926,35 @@ void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     CmdArgs.push_back("-lm");
   }
 
-  if (!Args.hasArg(options::OPT_nostdlib, options::OPT_nodefaultlibs)) {
+  if (NeedLibs && BestaLLVM) {
+    if (!addBestaLLVMArchives(TC, Args, CmdArgs))
+      return;
+  } else if (NeedLibs) {
     CmdArgs.push_back("--start-group");
     AddRunTimeLibs(TC, D, CmdArgs, Args);
-    if (!Args.hasArg(options::OPT_nolibc))
+    if (!Args.hasArg(options::OPT_nolibc)) {
+      if (IsBesta && Args.hasArg(options::OPT_g_Group))
+        CmdArgs.push_back("-lg");
       CmdArgs.push_back("-lc");
+      if (IsBesta)
+        CmdArgs.append({"-lmuteki-osdep", "-lmuteki-shims"});
+    }
     if (Triple.isCSKY())
       CmdArgs.push_back(Args.hasArg(options::OPT_msim) ? "-lsemi" : "-lnosys");
-    else if (TC.hasValidGCCInstallation() || detectGCCToolchainAdjacent(D))
+    else if (!IsBesta &&
+             (TC.hasValidGCCInstallation() || detectGCCToolchainAdjacent(D)))
       CmdArgs.push_back("-lgloss");
     CmdArgs.push_back("--end-group");
   }
 
-  if ((TC.hasValidGCCInstallation() || detectGCCToolchainAdjacent(D)) &&
-      NeedCRTs) {
+  if (NeedCRTs && BestaLLVM) {
+    if (!addBestaLLVMFiles(TC, Args, CmdArgs, {"crtend.o"}))
+      return;
+  } else if (NeedCRTs && IsBesta) {
+    if (!addBestaCRTs(TC, Args, CmdArgs, {"crtend.o", "crtn.o"}))
+      return;
+  } else if (NeedCRTs &&
+             (TC.hasValidGCCInstallation() || detectGCCToolchainAdjacent(D))) {
     if (CRTEnd)
       CmdArgs.push_back(Args.MakeArgString(TC.GetFilePath(CRTEnd)));
     if (Triple.isCSKY())
@@ -682,9 +970,19 @@ void baremetal::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   CmdArgs.push_back("-o");
   CmdArgs.push_back(Output.getFilename());
 
+  // Do not let the host Clang's configured linker override the Besta default.
+  std::string Linker =
+      IsBesta && !Args.hasArg(options::OPT_fuse_ld_EQ, options::OPT_ld_path_EQ)
+          ? TC.GetProgramPath("ld.lld")
+          : TC.GetLinkerPath();
+  if (IsBesta && !UseBestaLLD && (NeedCRTs || NeedLibs) &&
+      !llvm::sys::fs::can_execute(Linker)) {
+    D.Diag(diag::err_drv_besta_missing_sdk_file) << Linker;
+    return;
+  }
   C.addCommand(std::make_unique<Command>(
-      JA, *this, ResponseFileSupport::AtFileCurCP(),
-      Args.MakeArgString(TC.GetLinkerPath()), CmdArgs, Inputs, Output));
+      JA, *this, ResponseFileSupport::AtFileCurCP(), Args.MakeArgString(Linker),
+      CmdArgs, Inputs, Output));
 }
 
 // BareMetal toolchain allows all sanitizers where the compiler generates valid
